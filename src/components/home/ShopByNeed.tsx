@@ -10,9 +10,13 @@ const spans: Record<string, string> = {
   "workwear-uniforms": "md:col-span-2",
 };
 
+/** The homepage's one deliberate dark-to-light transition: TrustStrip (dark) ends flush, and this
+ *  section's rounded top corners overlap it by exactly the corner radius (-mt-10 against
+ *  rounded-t-[2.5rem]), so the curve reads as a canvas-colored sheet rising in front of the dark
+ *  passage above rather than a flat rectangular seam or a gradient trying to blend two colors. */
 export function ShopByNeed() {
   return (
-    <section className="bg-canvas py-20 md:py-28 lg:py-32">
+    <section className="relative z-10 -mt-10 rounded-t-[2.5rem] bg-canvas py-20 md:py-28 md:rounded-t-[3rem] lg:py-32">
       <Container>
         <Reveal className="max-w-xl">
           <h2 className="text-3xl font-medium tracking-tight text-ink-900 md:text-4xl">

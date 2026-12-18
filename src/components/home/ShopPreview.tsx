@@ -22,8 +22,9 @@ const CARD_WIDTH = "w-[82%] shrink-0 snap-start sm:w-[46%] lg:w-[29%] xl:w-[23%]
  *  detail page (and the /shop grid, opportunistically) via React's <ViewTransition> so clicking a
  *  product morphs its photo into place instead of cutting to a new page. See ProductGallery.tsx
  *  and ProductCard.tsx for the other half of each match, and next.config.ts for the feature flag.
- *  Background is a static dark-to-canvas gradient, not scroll-linked — a seamless blend into
- *  TrustStrip's white below it that can't jank or flash if a scroll listener misfires. */
+ *  Background stays within the dark end of the palette (ink-950 → ink-900) and does NOT fade to
+ *  white here — TrustStrip below continues the same dark tone with no seam, so the one visual
+ *  transition on this page happens once, later, where ShopByNeed's canvas section begins. */
 export function ShopPreview({ products }: { products: ShopProduct[] }) {
   const router = useRouter();
   const reduce = useReducedMotion();
@@ -125,7 +126,7 @@ export function ShopPreview({ products }: { products: ShopProduct[] }) {
   }
 
   return (
-    <section className="relative overflow-hidden bg-gradient-to-b from-ink-950 from-0% via-ink-900 via-80% to-white py-20 md:py-28 lg:py-32">
+    <section className="relative overflow-hidden bg-gradient-to-b from-ink-950 to-ink-900 py-20 md:py-28 lg:py-32">
       <div
         aria-hidden
         className="pointer-events-none absolute -left-32 top-0 h-[480px] w-[480px] rounded-full bg-maple-gradient opacity-[0.12] blur-[140px]"
