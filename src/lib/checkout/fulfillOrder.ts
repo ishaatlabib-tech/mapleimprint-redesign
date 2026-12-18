@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendEmail } from "@/lib/automation/email/resend";
 import { orderConfirmationEmail } from "@/lib/automation/email/templates";
+import { taxProvider } from "@/lib/checkout/taxProvider";
 
 /**
  * The single place an order is marked PAID and notified — called from BOTH the synchronous
@@ -19,7 +20,7 @@ export async function markOrderPaidAndNotify(
     .update({ status: "PAID", squareOrderId, squarePaymentId, updatedAt: new Date().toISOString() })
     .eq("id", orderId)
     .neq("status", "PAID")
-    .select("reference, contactName, contactEmail, totalCents, emailSentAt")
+    .select("reference, contactName, contactEmail, shippingAddress, subtotalCents, taxCents, shippingCents, totalCents, emailSentAt")
     .maybeSingle();
 
   if (updateError) {
@@ -38,10 +39,38 @@ export async function markOrderPaidAndNotify(
     )
     .eq("orderId", orderId);
 
+  const address = transitioned.shippingAddress as {
+    fulfillmentMethod?: "DELIVERY" | "PICKUP";
+    province?: string;
+    country?: string;
+    postalCode?: string;
+  } | null;
+  const isPickup = address?.fulfillmentMethod === "PICKUP";
+
+  // Recomputed from the order's own stored subtotal/province for the breakdown LABEL only (the
+  // amount is already frozen in taxCents above) — deterministic, so this always matches checkout.
+  const { breakdown: taxBreakdown } = address
+    ? await taxProvider.calculate({
+        subtotalCents: transitioned.subtotalCents,
+        shippingCents: transitioned.shippingCents,
+        shippingAddress: {
+          province: address.province ?? "",
+          country: address.country ?? "CA",
+          postalCode: address.postalCode ?? "",
+        },
+        fulfillmentMethod: address.fulfillmentMethod,
+      })
+    : { breakdown: [] };
+
   const { subject, html, text } = orderConfirmationEmail({
     reference: transitioned.reference,
     contactName: transitioned.contactName,
     contactEmail: transitioned.contactEmail,
+    subtotalCents: transitioned.subtotalCents,
+    taxCents: transitioned.taxCents,
+    taxLabel: taxBreakdown.length > 0 ? taxBreakdown.map((b) => b.label).join(" + ") : "Tax",
+    shippingCents: transitioned.shippingCents,
+    shippingLabel: isPickup ? "Ottawa Pickup" : "Shipping",
     totalCents: transitioned.totalCents,
     lines: lines ?? [],
   });

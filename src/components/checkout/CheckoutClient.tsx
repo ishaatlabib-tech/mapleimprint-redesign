@@ -6,10 +6,13 @@ import { useRouter } from "next/navigation";
 import { WarningCircle } from "@phosphor-icons/react/dist/ssr";
 import { AnimatePresence, motion } from "framer-motion";
 import { useCart } from "@/components/cart/CartProvider";
-import { FieldLabel, FieldError, TextInput, SelectInput } from "@/components/ui/Field";
+import { FieldLabel, FieldError, TextInput, SelectInput, RadioCardGroup } from "@/components/ui/Field";
 import { OrderSummary, type CheckoutQuote } from "@/components/checkout/OrderSummary";
 import { SquarePaymentSection } from "@/components/checkout/payment/SquarePaymentSection";
+import { PaymentPlaceholder } from "@/components/checkout/PaymentPlaceholder";
+import { CheckoutProgress } from "@/components/checkout/CheckoutProgress";
 import { CANADIAN_PROVINCES } from "@/lib/checkout/provinces";
+import { BUSINESS, BUSINESS_ADDRESS_ONE_LINE } from "@/lib/constants";
 import {
   validateFullName,
   validateEmail,
@@ -23,6 +26,8 @@ import {
 import type { CheckoutCartItemInput } from "@/lib/checkout/priceCartItem";
 
 const QUOTE_DEBOUNCE_MS = 500;
+
+type FulfillmentMethod = "DELIVERY" | "PICKUP";
 
 interface ContactState {
   fullName: string;
@@ -46,6 +51,9 @@ export function CheckoutClient() {
   const router = useRouter();
 
   const [contact, setContact] = useState<ContactState>({ fullName: "", email: "", phone: "" });
+  // Unselected by default — the customer makes an explicit choice rather than silently defaulting
+  // to delivery, so "Select a delivery method" is a real, reachable status (see paymentStatus()).
+  const [fulfillmentMethod, setFulfillmentMethod] = useState<FulfillmentMethod | null>(null);
   const [delivery, setDelivery] = useState<DeliveryState>({
     addressLine1: "",
     addressLine2: "",
@@ -74,14 +82,45 @@ export function CheckoutClient() {
     postalCode: validatePostalCode(delivery.postalCode, delivery.country),
   };
   const contactValid = Object.values(contactErrors).every((e) => e === null);
-  const deliveryValid = Object.values(deliveryErrors).every((e) => e === null);
-  const canShowPayment = contactValid && deliveryValid && unresolvedItems.length === 0;
+  // Pickup has no address to validate at all — see shippingProvider.ts's place-of-supply note.
+  const deliveryValid = fulfillmentMethod === "PICKUP" || Object.values(deliveryErrors).every((e) => e === null);
+  const fulfillmentChosen = fulfillmentMethod !== null;
+  const canShowPayment = contactValid && fulfillmentChosen && deliveryValid && unresolvedItems.length === 0;
+  // Enough to know the tax/shipping jurisdiction — pickup is always Ottawa, ON; delivery needs at
+  // least a province selected. Drives OrderSummary's "Calculated at checkout" / "To be confirmed"
+  // placeholders before that point.
+  const hasLocationInfo = fulfillmentMethod === "PICKUP" || (fulfillmentMethod === "DELIVERY" && delivery.province !== "");
 
   function markTouched(field: string) {
     setTouched((t) => ({ ...t, [field]: true }));
   }
   function shown(field: string, error: string | null) {
     return touched[field] ? error : null;
+  }
+
+  function paymentStatusMessage(): string {
+    if (!contactValid) return "Complete your contact information.";
+    if (!fulfillmentChosen) return "Select a delivery method.";
+    if (fulfillmentMethod === "DELIVERY" && !deliveryValid) return "Enter your delivery address.";
+    if (unresolvedItems.length > 0) return "Resolve the items flagged above.";
+    if (quoteLoading || !quote) return "Confirming your order total.";
+    return "Ready for payment.";
+  }
+
+  // Priority order a customer would naturally fill the form in — used only to scroll/focus the
+  // first thing still blocking payment when they click "Continue to payment".
+  function firstIncompleteFieldId(): string | null {
+    if (contactErrors.fullName) return "fullName";
+    if (contactErrors.email) return "email";
+    if (contactErrors.phone) return "phone";
+    if (!fulfillmentChosen) return "fulfillment-method";
+    if (fulfillmentMethod === "DELIVERY") {
+      if (deliveryErrors.addressLine1) return "addressLine1";
+      if (deliveryErrors.city) return "city";
+      if (deliveryErrors.province) return "province";
+      if (deliveryErrors.postalCode) return "postalCode";
+    }
+    return null;
   }
 
   const quoteItems: CheckoutCartItemInput[] = useMemo(
@@ -104,7 +143,7 @@ export function CheckoutClient() {
   );
 
   useEffect(() => {
-    if (quoteItems.length === 0) return;
+    if (quoteItems.length === 0 || !hasLocationInfo) return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
       setQuoteLoading(true);
@@ -113,7 +152,11 @@ export function CheckoutClient() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           items: quoteItems,
-          shippingAddress: { province: delivery.province, country: delivery.country, postalCode: delivery.postalCode },
+          fulfillmentMethod,
+          shippingAddress:
+            fulfillmentMethod === "PICKUP"
+              ? { province: BUSINESS.region, country: "CA", postalCode: BUSINESS.postalCode }
+              : { province: delivery.province, country: delivery.country, postalCode: delivery.postalCode },
         }),
       })
         .then(async (res) => {
@@ -137,9 +180,9 @@ export function CheckoutClient() {
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
-    // Only the address fields that actually affect tax/shipping should retrigger the quote —
-    // re-running on every contact keystroke would spam the endpoint for no reason.
-  }, [quoteItems, delivery.province, delivery.country, delivery.postalCode]);
+    // Only the fields that actually affect tax/shipping should retrigger the quote — re-running on
+    // every contact keystroke would spam the endpoint for no reason.
+  }, [quoteItems, fulfillmentMethod, delivery.province, delivery.country, delivery.postalCode, hasLocationInfo]);
 
   if (items.length === 0) {
     return (
@@ -153,9 +196,21 @@ export function CheckoutClient() {
     );
   }
 
+  const steps = [
+    { label: "Contact", complete: contactValid },
+    { label: "Delivery", complete: fulfillmentChosen && deliveryValid },
+    { label: "Payment", complete: canShowPayment },
+  ];
+
   return (
     <div className="mx-auto max-w-6xl px-6 py-8 lg:py-12">
       <h1 className="font-display text-2xl font-semibold text-ink-900 lg:text-3xl">Checkout</h1>
+      <div className="mt-4">
+        <CheckoutProgress steps={steps} />
+      </div>
+      <p className="mt-3 text-xs text-muted">
+        <span className="text-crimson">*</span> Required fields
+      </p>
 
       {unresolvedItems.length > 0 && (
         <div className="mt-4 flex items-start gap-2 rounded-2xl bg-crimson/10 px-4 py-3 text-sm text-crimson">
@@ -179,10 +234,14 @@ export function CheckoutClient() {
             <h2 className="font-display text-sm font-semibold uppercase tracking-wide text-muted">Contact</h2>
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
               <div className="sm:col-span-2">
-                <FieldLabel htmlFor="fullName">Full name</FieldLabel>
+                <FieldLabel htmlFor="fullName" required>
+                  Full name
+                </FieldLabel>
                 <TextInput
                   id="fullName"
                   autoComplete="name"
+                  required
+                  aria-required="true"
                   value={contact.fullName}
                   onChange={(e) => setContact((c) => ({ ...c, fullName: e.target.value }))}
                   onBlur={() => markTouched("fullName")}
@@ -190,11 +249,15 @@ export function CheckoutClient() {
                 <FieldError>{shown("fullName", contactErrors.fullName) ?? undefined}</FieldError>
               </div>
               <div>
-                <FieldLabel htmlFor="email">Email</FieldLabel>
+                <FieldLabel htmlFor="email" required>
+                  Email
+                </FieldLabel>
                 <TextInput
                   id="email"
                   type="email"
                   autoComplete="email"
+                  required
+                  aria-required="true"
                   value={contact.email}
                   onChange={(e) => setContact((c) => ({ ...c, email: e.target.value }))}
                   onBlur={() => markTouched("email")}
@@ -202,11 +265,15 @@ export function CheckoutClient() {
                 <FieldError>{shown("email", contactErrors.email) ?? undefined}</FieldError>
               </div>
               <div>
-                <FieldLabel htmlFor="phone">Phone</FieldLabel>
+                <FieldLabel htmlFor="phone" required>
+                  Phone
+                </FieldLabel>
                 <TextInput
                   id="phone"
                   type="tel"
                   autoComplete="tel"
+                  required
+                  aria-required="true"
                   value={contact.phone}
                   onChange={(e) => setContact((c) => ({ ...c, phone: e.target.value }))}
                   onBlur={() => markTouched("phone")}
@@ -219,78 +286,125 @@ export function CheckoutClient() {
           {/* Delivery */}
           <section className="rounded-[24px] bg-white p-6">
             <h2 className="font-display text-sm font-semibold uppercase tracking-wide text-muted">Delivery</h2>
-            <div className="mt-4 grid gap-4 sm:grid-cols-2">
-              <div className="sm:col-span-2">
-                <FieldLabel htmlFor="addressLine1">Address</FieldLabel>
-                <TextInput
-                  id="addressLine1"
-                  autoComplete="address-line1"
-                  value={delivery.addressLine1}
-                  onChange={(e) => setDelivery((d) => ({ ...d, addressLine1: e.target.value }))}
-                  onBlur={() => markTouched("addressLine1")}
-                />
-                <FieldError>{shown("addressLine1", deliveryErrors.addressLine1) ?? undefined}</FieldError>
-              </div>
-              <div className="sm:col-span-2">
-                <FieldLabel htmlFor="addressLine2" optional>
-                  Apartment / Unit
-                </FieldLabel>
-                <TextInput
-                  id="addressLine2"
-                  autoComplete="address-line2"
-                  value={delivery.addressLine2}
-                  onChange={(e) => setDelivery((d) => ({ ...d, addressLine2: e.target.value }))}
-                />
-              </div>
-              <div>
-                <FieldLabel htmlFor="city">City</FieldLabel>
-                <TextInput
-                  id="city"
-                  autoComplete="address-level2"
-                  value={delivery.city}
-                  onChange={(e) => setDelivery((d) => ({ ...d, city: e.target.value }))}
-                  onBlur={() => markTouched("city")}
-                />
-                <FieldError>{shown("city", deliveryErrors.city) ?? undefined}</FieldError>
-              </div>
-              <div>
-                <FieldLabel htmlFor="province">Province</FieldLabel>
-                <SelectInput
-                  id="province"
-                  autoComplete="address-level1"
-                  value={delivery.province}
-                  onChange={(e) => setDelivery((d) => ({ ...d, province: e.target.value }))}
-                  onBlur={() => markTouched("province")}
-                >
-                  <option value="">Select…</option>
-                  {CANADIAN_PROVINCES.map((p) => (
-                    <option key={p.value} value={p.value}>
-                      {p.label}
-                    </option>
-                  ))}
-                </SelectInput>
-                <FieldError>{shown("province", deliveryErrors.province) ?? undefined}</FieldError>
-              </div>
-              <div>
-                <FieldLabel htmlFor="postalCode">Postal code</FieldLabel>
-                <TextInput
-                  id="postalCode"
-                  autoComplete="postal-code"
-                  value={delivery.postalCode}
-                  onChange={(e) => setDelivery((d) => ({ ...d, postalCode: formatCanadianPostalCode(e.target.value) }))}
-                  onBlur={() => markTouched("postalCode")}
-                />
-                <FieldError>{shown("postalCode", deliveryErrors.postalCode) ?? undefined}</FieldError>
-              </div>
-              <div>
-                <FieldLabel htmlFor="country">Country</FieldLabel>
-                {/* Canada-only for now (see shippingProvider.ts) — a real field, not hardcoded
-                    logic, so more countries is a config change once Maple approves shipping there. */}
-                <SelectInput id="country" autoComplete="country" value={delivery.country} disabled>
-                  <option value="CA">Canada</option>
-                </SelectInput>
-              </div>
+
+            <div id="fulfillment-method" tabIndex={-1} className="mt-4 outline-none">
+              <p id="fulfillment-method-label" className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-ink-900">
+                How would you like to receive your order?
+                <span className="text-crimson" aria-hidden="true">
+                  *
+                </span>
+              </p>
+              <RadioCardGroup
+                name="fulfillmentMethod"
+                value={fulfillmentMethod}
+                onChange={(value) => setFulfillmentMethod(value)}
+                columns={2}
+                ariaLabelledBy="fulfillment-method-label"
+                options={[
+                  { value: "DELIVERY", label: "Ship to my address" },
+                  { value: "PICKUP", label: "Pick up in Ottawa" },
+                ]}
+              />
             </div>
+
+            {fulfillmentMethod === "PICKUP" && (
+              <p className="mt-4 rounded-xl bg-canvas px-4 py-3 text-sm text-ink-900/80">
+                Pick up at {BUSINESS_ADDRESS_ONE_LINE}. We&apos;ll email you when your order is ready.
+              </p>
+            )}
+
+            {fulfillmentMethod === "DELIVERY" && (
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <FieldLabel htmlFor="addressLine1" required>
+                    Address
+                  </FieldLabel>
+                  <TextInput
+                    id="addressLine1"
+                    autoComplete="address-line1"
+                    required
+                    aria-required="true"
+                    value={delivery.addressLine1}
+                    onChange={(e) => setDelivery((d) => ({ ...d, addressLine1: e.target.value }))}
+                    onBlur={() => markTouched("addressLine1")}
+                  />
+                  <FieldError>{shown("addressLine1", deliveryErrors.addressLine1) ?? undefined}</FieldError>
+                </div>
+                <div className="sm:col-span-2">
+                  <FieldLabel htmlFor="addressLine2" optional>
+                    Apartment / Unit
+                  </FieldLabel>
+                  <TextInput
+                    id="addressLine2"
+                    autoComplete="address-line2"
+                    value={delivery.addressLine2}
+                    onChange={(e) => setDelivery((d) => ({ ...d, addressLine2: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <FieldLabel htmlFor="city" required>
+                    City
+                  </FieldLabel>
+                  <TextInput
+                    id="city"
+                    autoComplete="address-level2"
+                    required
+                    aria-required="true"
+                    value={delivery.city}
+                    onChange={(e) => setDelivery((d) => ({ ...d, city: e.target.value }))}
+                    onBlur={() => markTouched("city")}
+                  />
+                  <FieldError>{shown("city", deliveryErrors.city) ?? undefined}</FieldError>
+                </div>
+                <div>
+                  <FieldLabel htmlFor="province" required>
+                    Province
+                  </FieldLabel>
+                  <SelectInput
+                    id="province"
+                    autoComplete="address-level1"
+                    required
+                    aria-required="true"
+                    value={delivery.province}
+                    onChange={(e) => setDelivery((d) => ({ ...d, province: e.target.value }))}
+                    onBlur={() => markTouched("province")}
+                  >
+                    <option value="">Select…</option>
+                    {CANADIAN_PROVINCES.map((p) => (
+                      <option key={p.value} value={p.value}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </SelectInput>
+                  <FieldError>{shown("province", deliveryErrors.province) ?? undefined}</FieldError>
+                </div>
+                <div>
+                  <FieldLabel htmlFor="postalCode" required>
+                    Postal code
+                  </FieldLabel>
+                  <TextInput
+                    id="postalCode"
+                    autoComplete="postal-code"
+                    required
+                    aria-required="true"
+                    value={delivery.postalCode}
+                    onChange={(e) => setDelivery((d) => ({ ...d, postalCode: formatCanadianPostalCode(e.target.value) }))}
+                    onBlur={() => markTouched("postalCode")}
+                  />
+                  <FieldError>{shown("postalCode", deliveryErrors.postalCode) ?? undefined}</FieldError>
+                </div>
+                <div>
+                  <FieldLabel htmlFor="country" required>
+                    Country
+                  </FieldLabel>
+                  {/* Canada-only for now (see shippingProvider.ts) — a real field, not hardcoded
+                      logic, so more countries is a config change once Maple approves shipping there. */}
+                  <SelectInput id="country" autoComplete="country" value={delivery.country} disabled>
+                    <option value="CA">Canada</option>
+                  </SelectInput>
+                </div>
+              </div>
+            )}
           </section>
 
           {/* Payment */}
@@ -307,7 +421,12 @@ export function CheckoutClient() {
                 >
                   <SquarePaymentSection
                     totalCents={quote.totalCents}
-                    payload={{ items: quoteItems, contact, shippingAddress: delivery }}
+                    payload={{
+                      items: quoteItems,
+                      contact,
+                      fulfillmentMethod: fulfillmentMethod!,
+                      shippingAddress: fulfillmentMethod === "PICKUP" ? undefined : delivery,
+                    }}
                     onSuccess={(orderReference) => {
                       clearCart();
                       router.push(`/order/${orderReference}/confirmation`);
@@ -315,15 +434,9 @@ export function CheckoutClient() {
                   />
                 </motion.div>
               ) : (
-                <motion.p
-                  key="pending"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ duration: 0.2 }}
-                  className="mt-4 text-sm text-muted"
-                >
-                  Complete Contact &amp; Delivery to continue to payment.
-                </motion.p>
+                <motion.div key="pending" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.2 }}>
+                  <PaymentPlaceholder statusMessage={paymentStatusMessage()} firstIncompleteFieldId={firstIncompleteFieldId()} />
+                </motion.div>
               )}
             </AnimatePresence>
           </section>
@@ -337,7 +450,7 @@ export function CheckoutClient() {
         </div>
 
         <div className="order-1 lg:order-2">
-          <OrderSummary items={items} quote={quote} quoteLoading={quoteLoading} />
+          <OrderSummary items={items} quote={quote} quoteLoading={quoteLoading} hasLocationInfo={hasLocationInfo} />
         </div>
       </div>
     </div>

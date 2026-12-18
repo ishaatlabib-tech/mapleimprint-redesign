@@ -70,12 +70,20 @@ interface OrderConfirmationInput {
   reference: string;
   contactName: string;
   contactEmail: string;
+  subtotalCents: number;
+  taxCents: number;
+  taxLabel: string;
+  shippingCents: number;
+  shippingLabel: string;
   totalCents: number;
   lines: { productName: string; quantity: number; colourName: string | null }[];
 }
 
 export function orderConfirmationEmail(order: OrderConfirmationInput): { subject: string; html: string; text: string } {
   const firstName = order.contactName.split(" ")[0] || order.contactName;
+  const subtotal = `$${(order.subtotalCents / 100).toFixed(2)}`;
+  const shipping = order.shippingCents === 0 ? "Free" : `$${(order.shippingCents / 100).toFixed(2)}`;
+  const tax = `$${(order.taxCents / 100).toFixed(2)}`;
   const total = `$${(order.totalCents / 100).toFixed(2)}`;
   const subject = `Order confirmed — ${order.reference}`;
 
@@ -87,10 +95,14 @@ export function orderConfirmationEmail(order: OrderConfirmationInput): { subject
     `Thanks — we've received your order and payment.`,
     "",
     `Order: ${order.reference}`,
-    `Total paid: ${total}`,
     "",
     "Items:",
     ...itemLines.map((l) => `- ${l}`),
+    "",
+    `Subtotal: ${subtotal}`,
+    `${order.shippingLabel}: ${shipping}`,
+    `${order.taxLabel}: ${tax}`,
+    `Total paid: ${total}`,
     "",
     "What happens next: your design(s) move into production preparation, then printing, then shipping.",
     "We'll be in touch if we need anything from you.",
@@ -107,8 +119,11 @@ export function orderConfirmationEmail(order: OrderConfirmationInput): { subject
       <p>Thanks — we've received your order and payment.</p>
       <table cellpadding="6" cellspacing="0" style="width:100%;background:#f7f4ef;border-radius:8px;margin:16px 0;">
         <tr><td style="font-weight:600;white-space:nowrap;">Order</td><td>${escapeHtml(order.reference)}</td></tr>
-        <tr><td style="font-weight:600;white-space:nowrap;">Total paid</td><td>${escapeHtml(total)}</td></tr>
         <tr><td style="font-weight:600;white-space:nowrap;vertical-align:top;">Items</td><td>${itemLines.map(escapeHtml).join("<br/>")}</td></tr>
+        <tr><td style="font-weight:600;white-space:nowrap;">Subtotal</td><td>${escapeHtml(subtotal)}</td></tr>
+        <tr><td style="font-weight:600;white-space:nowrap;">${escapeHtml(order.shippingLabel)}</td><td>${escapeHtml(shipping)}</td></tr>
+        <tr><td style="font-weight:600;white-space:nowrap;">${escapeHtml(order.taxLabel)}</td><td>${escapeHtml(tax)}</td></tr>
+        <tr><td style="font-weight:600;white-space:nowrap;">Total paid</td><td>${escapeHtml(total)}</td></tr>
       </table>
       <p>What happens next: your design(s) move into production preparation, then printing, then shipping. We'll
         be in touch if we need anything from you.</p>

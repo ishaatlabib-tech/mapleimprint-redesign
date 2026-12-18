@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --import ./scripts/register-test-alias-loader.mjs --test src/lib/studio/pricing.test.ts src/lib/shopOrdering.test.ts"
+    "test": "node --import ./scripts/register-test-alias-loader.mjs --test src/lib/studio/pricing.test.ts src/lib/shopOrdering.test.ts src/lib/checkout/taxProvider.test.ts src/lib/checkout/shippingProvider.test.ts src/lib/checkout/validation.test.ts src/lib/checkout/chitChatsProvider.mock.test.ts"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",

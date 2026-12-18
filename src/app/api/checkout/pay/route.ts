@@ -7,6 +7,7 @@ import { shippingProvider } from "@/lib/checkout/shippingProvider";
 import { generateOrderReference } from "@/lib/checkout/generateOrderReference";
 import { humanPaymentError } from "@/lib/checkout/errorMessages";
 import { markOrderPaidAndNotify } from "@/lib/checkout/fulfillOrder";
+import { BUSINESS } from "@/lib/constants";
 import { SquareError } from "square";
 
 interface DeliveryAddressInput {
@@ -21,7 +22,10 @@ interface DeliveryAddressInput {
 interface PayRequestBody {
   items: CheckoutCartItemInput[];
   contact: { fullName: string; email: string; phone: string };
-  shippingAddress: DeliveryAddressInput;
+  fulfillmentMethod?: "DELIVERY" | "PICKUP";
+  // Optional for PICKUP — see the fulfillmentMethod branch below, which never trusts this for
+  // tax/shipping purposes on a pickup order regardless of what's sent.
+  shippingAddress?: DeliveryAddressInput;
   sourceId: string;
   sourceType: "CARD" | "APPLE_PAY" | "GOOGLE_PAY";
   idempotencyKey: string;
@@ -48,13 +52,24 @@ export async function POST(request: Request) {
   if (!body.contact?.fullName || !body.contact?.email || !body.contact?.phone) {
     return badRequest("Missing contact information.");
   }
+  const fulfillmentMethod = body.fulfillmentMethod ?? "DELIVERY";
   const addr = body.shippingAddress;
-  if (!addr?.addressLine1 || !addr?.city || !addr?.province || !addr?.postalCode || !addr?.country) {
-    return badRequest("Missing delivery address.");
+  if (fulfillmentMethod === "DELIVERY") {
+    if (!addr?.addressLine1 || !addr?.city || !addr?.province || !addr?.postalCode || !addr?.country) {
+      return badRequest("Missing delivery address.");
+    }
   }
   if (!body.sourceId || !body.idempotencyKey || !body.sourceType) {
     return badRequest("Missing payment information.");
   }
+
+  // For tax/shipping purposes a pickup order's "address" is always Maple's own Ottawa location
+  // (place of supply = where goods are handed over) — never the customer-entered address, which
+  // doesn't exist for pickup anyway.
+  const taxAndShippingAddress =
+    fulfillmentMethod === "PICKUP"
+      ? { province: BUSINESS.region, country: "CA", postalCode: BUSINESS.postalCode }
+      : { province: addr!.province, country: addr!.country, postalCode: addr!.postalCode };
 
   const supabaseAdmin = createAdminClient();
 
@@ -70,9 +85,19 @@ export async function POST(request: Request) {
   }
   const lines = priced.filter((r): r is Extract<(typeof priced)[number], { ok: true }> => r.ok).map((r) => r.line);
   const subtotalCents = lines.reduce((sum, l) => sum + l.lineTotalCents, 0);
-  const shippingOptions = await shippingProvider.getOptions(addr);
-  const shippingOption = shippingOptions[0] ?? { id: "free", label: "Free Shipping", cents: 0 };
-  const { taxCents } = await taxProvider.calculate({ subtotalCents, shippingAddress: addr });
+  const shippingOptions = await shippingProvider.getOptions({
+    address: taxAndShippingAddress,
+    fulfillmentMethod,
+    totalQuantity: lines.reduce((sum, l) => sum + l.quantity, 0),
+    categorySlugs: lines.map((l) => l.categorySlug),
+  });
+  const shippingOption = shippingOptions[0] ?? { id: "unconfirmed", label: "Shipping", cents: 0, confirmed: false };
+  const { taxCents } = await taxProvider.calculate({
+    subtotalCents,
+    shippingCents: shippingOption.cents,
+    shippingAddress: taxAndShippingAddress,
+    fulfillmentMethod,
+  });
   const totalCents = subtotalCents + shippingOption.cents + taxCents;
 
   // Idempotency: if this exact attempt was already submitted (retry after a lost response,
@@ -117,7 +142,18 @@ export async function POST(request: Request) {
         contactName: body.contact.fullName,
         contactEmail: body.contact.email,
         contactPhone: body.contact.phone,
-        shippingAddress: addr,
+        shippingAddress:
+          fulfillmentMethod === "PICKUP"
+            ? {
+                fulfillmentMethod: "PICKUP",
+                addressLine1: BUSINESS.addressLine1,
+                addressLine2: BUSINESS.addressLine2,
+                city: BUSINESS.city,
+                province: BUSINESS.region,
+                postalCode: BUSINESS.postalCode,
+                country: "CA",
+              }
+            : { fulfillmentMethod: "DELIVERY", ...addr },
         subtotalCents,
         taxCents,
         shippingCents: shippingOption.cents,
@@ -181,24 +217,35 @@ export async function POST(request: Request) {
           basePriceMoney: { amount: BigInt(l.unitPriceCents), currency: "CAD" },
         })),
         fulfillments: [
-          {
-            type: "SHIPMENT",
-            shipmentDetails: {
-              recipient: {
-                displayName: body.contact.fullName,
-                phoneNumber: body.contact.phone,
-                emailAddress: body.contact.email,
-                address: {
-                  addressLine1: addr.addressLine1,
-                  addressLine2: addr.addressLine2 || undefined,
-                  locality: addr.city,
-                  administrativeDistrictLevel1: addr.province,
-                  postalCode: addr.postalCode,
-                  country: addr.country as never,
+          fulfillmentMethod === "PICKUP"
+            ? {
+                type: "PICKUP",
+                pickupDetails: {
+                  recipient: {
+                    displayName: body.contact.fullName,
+                    phoneNumber: body.contact.phone,
+                    emailAddress: body.contact.email,
+                  },
+                },
+              }
+            : {
+                type: "SHIPMENT",
+                shipmentDetails: {
+                  recipient: {
+                    displayName: body.contact.fullName,
+                    phoneNumber: body.contact.phone,
+                    emailAddress: body.contact.email,
+                    address: {
+                      addressLine1: addr!.addressLine1,
+                      addressLine2: addr!.addressLine2 || undefined,
+                      locality: addr!.city,
+                      administrativeDistrictLevel1: addr!.province,
+                      postalCode: addr!.postalCode,
+                      country: addr!.country as never,
+                    },
+                  },
                 },
               },
-            },
-          },
         ],
         // Short, non-sensitive references only — never PII or design JSON in Square metadata.
         metadata: { mapleOrderReference: orderReference },
