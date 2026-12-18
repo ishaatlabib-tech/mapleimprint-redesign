@@ -9,14 +9,24 @@ export function FieldLabel({
   htmlFor,
   children,
   optional,
+  required,
 }: {
   htmlFor: string;
   children: React.ReactNode;
   optional?: boolean;
+  /** Small maple-red asterisk, marked aria-hidden since the input's own `aria-required`/`required`
+   *  attribute (not this label) is what assistive tech announces — the asterisk is a sighted-user
+   *  convenience, not the accessible name for "required". */
+  required?: boolean;
 }) {
   return (
     <label htmlFor={htmlFor} className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-ink-900">
       {children}
+      {required && (
+        <span className="text-crimson" aria-hidden="true">
+          *
+        </span>
+      )}
       {optional && <span className="text-xs font-normal text-muted">Optional</span>}
     </label>
   );
@@ -62,16 +72,18 @@ export function RadioCardGroup<T extends string>({
   value,
   onChange,
   columns = 2,
+  ariaLabelledBy,
 }: {
   name: string;
   options: { value: T; label: string }[];
   value: T | null;
   onChange: (value: T) => void;
   columns?: 2 | 3 | 4;
+  ariaLabelledBy?: string;
 }) {
   const colClass = columns === 2 ? "sm:grid-cols-2" : columns === 3 ? "sm:grid-cols-3" : "sm:grid-cols-4";
   return (
-    <div className={cn("grid grid-cols-1 gap-3", colClass)} role="radiogroup">
+    <div className={cn("grid grid-cols-1 gap-3", colClass)} role="radiogroup" aria-labelledby={ariaLabelledBy}>
       {options.map((option) => {
         const checked = value === option.value;
         return (

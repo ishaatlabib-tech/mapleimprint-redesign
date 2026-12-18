@@ -13,7 +13,9 @@ const SQUARE_JS_SRC =
 interface PayPayload {
   items: CheckoutCartItemInput[];
   contact: { fullName: string; email: string; phone: string };
-  shippingAddress: {
+  fulfillmentMethod: "DELIVERY" | "PICKUP";
+  // Absent for PICKUP — there's no delivery address to send (see CheckoutClient).
+  shippingAddress?: {
     addressLine1: string;
     addressLine2?: string;
     city: string;
@@ -61,7 +63,7 @@ export function SquarePaymentSection({
     let cancelled = false;
 
     payments
-      .card({ postalCode: payload.shippingAddress.postalCode })
+      .card({ postalCode: payload.shippingAddress?.postalCode })
       .then((card) => card.attach("#square-card-container").then(() => card))
       .then((card) => {
         if (cancelled) {
@@ -138,13 +140,17 @@ export function SquarePaymentSection({
         familyName: familyNameParts.join(" ") || undefined,
         email: payload.contact.email,
         phone: payload.contact.phone,
-        addressLines: [payload.shippingAddress.addressLine1, payload.shippingAddress.addressLine2].filter(
-          (line): line is string => Boolean(line),
-        ),
-        city: payload.shippingAddress.city,
-        state: payload.shippingAddress.province,
-        countryCode: payload.shippingAddress.country,
-        postalCode: payload.shippingAddress.postalCode,
+        // Omitted entirely for pickup — there's no address collected to send for AVS, and Square's
+        // tokenize() accepts a billingContact with no address fields at all.
+        ...(payload.shippingAddress && {
+          addressLines: [payload.shippingAddress.addressLine1, payload.shippingAddress.addressLine2].filter(
+            (line): line is string => Boolean(line),
+          ),
+          city: payload.shippingAddress.city,
+          state: payload.shippingAddress.province,
+          countryCode: payload.shippingAddress.country,
+          postalCode: payload.shippingAddress.postalCode,
+        }),
       },
     });
     if (tokenResult.status !== "OK" || !tokenResult.token) {

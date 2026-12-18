@@ -7,6 +7,7 @@ import { shippingProvider } from "@/lib/checkout/shippingProvider";
 interface QuoteRequestBody {
   items: CheckoutCartItemInput[];
   shippingAddress: { province: string; country: string; postalCode: string };
+  fulfillmentMethod?: "DELIVERY" | "PICKUP";
 }
 
 /**
@@ -46,13 +47,21 @@ export async function POST(request: Request) {
     .map((r) => r.line);
 
   const subtotalCents = lines.reduce((sum, l) => sum + l.lineTotalCents, 0);
+  const fulfillmentMethod = body.fulfillmentMethod ?? "DELIVERY";
 
-  const shippingOptions = await shippingProvider.getOptions(body.shippingAddress);
-  const shippingOption = shippingOptions[0] ?? { id: "free", label: "Free Shipping", cents: 0 };
+  const shippingOptions = await shippingProvider.getOptions({
+    address: body.shippingAddress,
+    fulfillmentMethod,
+    totalQuantity: lines.reduce((sum, l) => sum + l.quantity, 0),
+    categorySlugs: lines.map((l) => l.categorySlug),
+  });
+  const shippingOption = shippingOptions[0] ?? { id: "unconfirmed", label: "Shipping", cents: 0, confirmed: false };
 
   const { taxCents, breakdown: taxBreakdown } = await taxProvider.calculate({
     subtotalCents,
+    shippingCents: shippingOption.cents,
     shippingAddress: body.shippingAddress,
+    fulfillmentMethod,
   });
 
   const totalCents = subtotalCents + shippingOption.cents + taxCents;

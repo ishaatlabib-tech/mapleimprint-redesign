@@ -10,8 +10,13 @@ import type { CartItem } from "@/components/cart/CartProvider";
 export interface CheckoutQuote {
   subtotalCents: number;
   shippingCents: number;
-  shippingOption: { label: string };
+  shippingOption: {
+    label: string;
+    confirmed: boolean;
+    estimateRange?: { minCents: number; maxCents: number; disclaimer: string };
+  };
   taxCents: number;
+  taxBreakdown: { label: string; cents: number }[];
   totalCents: number;
   currency: string;
 }
@@ -20,7 +25,23 @@ function money(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
-function SummaryLines({ items, quote, quoteLoading }: { items: CartItem[]; quote: CheckoutQuote | null; quoteLoading: boolean }) {
+/** `hasLocationInfo` false means no quote request has even been made yet (CheckoutClient never
+ *  fetches one before a jurisdiction is known — see its effect's guard) — shown as "Calculated at
+ *  checkout" / "To be confirmed" rather than a misleading real-looking number. Once true, `quote`
+ *  is only ever null while the in-flight request hasn't resolved ("Calculating…"). */
+function SummaryLines({
+  items,
+  quote,
+  quoteLoading,
+  hasLocationInfo,
+}: {
+  items: CartItem[];
+  quote: CheckoutQuote | null;
+  quoteLoading: boolean;
+  hasLocationInfo: boolean;
+}) {
+  const shippingConfirmed = quote?.shippingOption.confirmed ?? false;
+
   return (
     <>
       <ul className="space-y-4">
@@ -49,7 +70,18 @@ function SummaryLines({ items, quote, quoteLoading }: { items: CartItem[]; quote
       </ul>
 
       <div className="mt-5 space-y-1.5 border-t border-sand pt-4 text-sm">
-        {quoteLoading || !quote ? (
+        {!hasLocationInfo ? (
+          <>
+            <div className="flex justify-between text-ink-900/70">
+              <span>Shipping</span>
+              <span>To be confirmed</span>
+            </div>
+            <div className="flex justify-between text-ink-900/70">
+              <span>Tax</span>
+              <span>Calculated at checkout</span>
+            </div>
+          </>
+        ) : quoteLoading || !quote ? (
           <p className="flex items-center gap-2 text-muted">
             <SpinnerGap className="size-3.5 animate-spin" weight="bold" />
             Calculating…
@@ -60,18 +92,33 @@ function SummaryLines({ items, quote, quoteLoading }: { items: CartItem[]; quote
               <span>Subtotal</span>
               <span>{money(quote.subtotalCents)}</span>
             </div>
+
             <div className="flex justify-between text-ink-900/70">
               <span>{quote.shippingOption.label}</span>
-              <span>{quote.shippingCents === 0 ? "Free" : money(quote.shippingCents)}</span>
+              <span>{shippingConfirmed ? (quote.shippingCents === 0 ? "Free" : money(quote.shippingCents)) : "To be confirmed"}</span>
             </div>
+            {!shippingConfirmed && quote.shippingOption.estimateRange && (
+              <p className="text-xs italic text-muted">
+                Estimated local delivery: {money(quote.shippingOption.estimateRange.minCents)}–
+                {money(quote.shippingOption.estimateRange.maxCents)} CAD*
+              </p>
+            )}
+
             <div className="flex justify-between text-ink-900/70">
-              <span>Tax</span>
+              <span>{taxLabel(quote.taxBreakdown)}</span>
               <span>{money(quote.taxCents)}</span>
             </div>
+
             <div className="flex justify-between border-t border-sand pt-2 font-display text-base font-semibold text-ink-900">
-              <span>Total</span>
+              <span>{shippingConfirmed ? "Total" : "Estimated total before shipping"}</span>
               <span>{money(quote.totalCents)}</span>
             </div>
+
+            {!shippingConfirmed && quote.shippingOption.estimateRange && (
+              <p className="pt-1 text-[11px] leading-snug text-muted">
+                *{quote.shippingOption.estimateRange.disclaimer}
+              </p>
+            )}
           </>
         )}
       </div>
@@ -79,7 +126,22 @@ function SummaryLines({ items, quote, quoteLoading }: { items: CartItem[]; quote
   );
 }
 
-export function OrderSummary({ items, quote, quoteLoading }: { items: CartItem[]; quote: CheckoutQuote | null; quoteLoading: boolean }) {
+function taxLabel(breakdown: { label: string; cents: number }[]): string {
+  if (breakdown.length === 0) return "Tax";
+  return breakdown.map((b) => b.label).join(" + ");
+}
+
+export function OrderSummary({
+  items,
+  quote,
+  quoteLoading,
+  hasLocationInfo,
+}: {
+  items: CartItem[];
+  quote: CheckoutQuote | null;
+  quoteLoading: boolean;
+  hasLocationInfo: boolean;
+}) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
@@ -88,7 +150,7 @@ export function OrderSummary({ items, quote, quoteLoading }: { items: CartItem[]
       <div className="hidden lg:sticky lg:top-6 lg:block lg:rounded-[24px] lg:bg-white lg:p-6">
         <h2 className="font-display text-sm font-semibold uppercase tracking-wide text-muted">Order Summary</h2>
         <div className="mt-4">
-          <SummaryLines items={items} quote={quote} quoteLoading={quoteLoading} />
+          <SummaryLines items={items} quote={quote} quoteLoading={quoteLoading} hasLocationInfo={hasLocationInfo} />
         </div>
       </div>
 
@@ -115,7 +177,7 @@ export function OrderSummary({ items, quote, quoteLoading }: { items: CartItem[]
               className="overflow-hidden"
             >
               <div className="px-5 pb-5">
-                <SummaryLines items={items} quote={quote} quoteLoading={quoteLoading} />
+                <SummaryLines items={items} quote={quote} quoteLoading={quoteLoading} hasLocationInfo={hasLocationInfo} />
               </div>
             </motion.div>
           )}

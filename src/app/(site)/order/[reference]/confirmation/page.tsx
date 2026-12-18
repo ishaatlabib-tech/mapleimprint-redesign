@@ -2,6 +2,11 @@ import Link from "next/link";
 import { Check, SpinnerGap } from "@phosphor-icons/react/dist/ssr";
 import { Container } from "@/components/ui/Container";
 import { createAdminClient } from "@/lib/server/supabaseAdmin";
+import { taxProvider } from "@/lib/checkout/taxProvider";
+
+function money(cents: number): string {
+  return `$${(cents / 100).toFixed(2)}`;
+}
 
 interface OrderLine {
   productName: string;
@@ -21,7 +26,9 @@ export default async function OrderConfirmationPage({ params }: { params: Promis
 
   const { data: order } = await supabaseAdmin
     .from("MapleOrder")
-    .select("id, reference, status, contactName, contactEmail, shippingAddress, totalCents, currency")
+    .select(
+      "id, reference, status, contactName, contactEmail, shippingAddress, subtotalCents, taxCents, shippingCents, totalCents, currency",
+    )
     .eq("reference", reference)
     .maybeSingle();
 
@@ -46,7 +53,31 @@ export default async function OrderConfirmationPage({ params }: { params: Promis
     .eq("orderId", order.id);
 
   const firstName = order.contactName.split(" ")[0] || order.contactName;
-  const address = order.shippingAddress as { city?: string; province?: string } | null;
+  const address = order.shippingAddress as {
+    fulfillmentMethod?: "DELIVERY" | "PICKUP";
+    city?: string;
+    province?: string;
+    country?: string;
+    postalCode?: string;
+  } | null;
+  const isPickup = address?.fulfillmentMethod === "PICKUP";
+
+  // Recomputed from the order's own stored subtotal/province, not re-persisted — deterministic
+  // given the same inputs, so this always matches what the customer saw at checkout (see
+  // taxProvider.ts's module comment on why no separate breakdown column exists).
+  const { breakdown: taxBreakdown } = address
+    ? await taxProvider.calculate({
+        subtotalCents: order.subtotalCents,
+        shippingCents: order.shippingCents,
+        shippingAddress: {
+          province: address.province ?? "",
+          country: address.country ?? "CA",
+          postalCode: address.postalCode ?? "",
+        },
+        fulfillmentMethod: address.fulfillmentMethod,
+      })
+    : { breakdown: [] };
+  const taxLabel = taxBreakdown.length > 0 ? taxBreakdown.map((b) => b.label).join(" + ") : "Tax";
 
   if (order.status !== "PAID") {
     return (
@@ -75,11 +106,15 @@ export default async function OrderConfirmationPage({ params }: { params: Promis
         <br />
         Confirmation sent to {order.contactEmail}.
       </p>
-      {address?.city && (
-        <p className="mt-1 text-sm text-muted">
-          Shipping to {address.city}
-          {address.province ? `, ${address.province}` : ""}
-        </p>
+      {isPickup ? (
+        <p className="mt-1 text-sm text-muted">Pickup in Ottawa, ON</p>
+      ) : (
+        address?.city && (
+          <p className="mt-1 text-sm text-muted">
+            Shipping to {address.city}
+            {address.province ? `, ${address.province}` : ""}
+          </p>
+        )
       )}
 
       <div className="mt-8 rounded-[24px] bg-white p-6 text-left">
@@ -96,9 +131,23 @@ export default async function OrderConfirmationPage({ params }: { params: Promis
             </li>
           ))}
         </ul>
-        <div className="mt-3 flex justify-between border-t border-sand pt-3 font-display text-base font-semibold text-ink-900">
-          <span>Total paid</span>
-          <span>${(order.totalCents / 100).toFixed(2)}</span>
+        <div className="mt-3 space-y-1.5 border-t border-sand pt-3 text-sm">
+          <div className="flex justify-between text-ink-900/70">
+            <span>Subtotal</span>
+            <span>{money(order.subtotalCents)}</span>
+          </div>
+          <div className="flex justify-between text-ink-900/70">
+            <span>{isPickup ? "Ottawa Pickup" : "Shipping"}</span>
+            <span>{order.shippingCents === 0 ? "Free" : money(order.shippingCents)}</span>
+          </div>
+          <div className="flex justify-between text-ink-900/70">
+            <span>{taxLabel}</span>
+            <span>{money(order.taxCents)}</span>
+          </div>
+          <div className="flex justify-between border-t border-sand pt-2 font-display text-base font-semibold text-ink-900">
+            <span>Total paid</span>
+            <span>{money(order.totalCents)}</span>
+          </div>
         </div>
       </div>
 
